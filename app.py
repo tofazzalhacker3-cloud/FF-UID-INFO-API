@@ -345,91 +345,95 @@ def _add_urls(d, *keys):
                 r[f'{k}Url'] = _img(v) or ''
     return r
 
+def _parse_skills(skill_ids):
+    seen = set()
+    result = []
+    i = 0
+    while i < len(skill_ids):
+        sid = skill_ids[i]
+        if sid in (1, 2, 3, 4, 8):
+            i += 1
+            continue
+        if sid not in seen:
+            seen.add(sid)
+            result.append(SKILL_NAMES.get(sid, str(sid)))
+        i += 1
+    return result
+
 def format_response(show, acct):
     def pick(k):
         v = show.get(k) or acct.get(k)
         return v if v else 0
-    avatar_id = pick('avatar')
-    banner_id = pick('banner_id')
+    social = show.get('social') or {}
+    pet = show.get('pet')
+    cap = show.get('captain')
+    credit = show.get('credit_score') or {}
+    clan = show.get('clan') or {}
     outfit_ids = show.get('outfit', [])
     weapon_ids = show.get('weapon_ids', [])
     skill_ids = show.get('skills', [])
-    basic = {
-        'AccountAvatarId':   _sv(avatar_id),
-        'AccountBPBadges':   _sv(pick('badge_cnt')),
-        'AccountBPID':       _sv(pick('badge_id')),
-        'AccountBannerId':   _sv(banner_id),
-        'AccountCreateTime': _sv(pick('created')),
-        'AccountEXP':        _sv(pick('exp')),
-        'AccountLastLogin':  _sv(pick('last_seen')),
-        'AccountLevel':      _sv(pick('level')),
-        'AccountLikes':      _sv(pick('likes')),
-        'AccountName':       show.get('nickname') or acct.get('nickname') or 'Unknown',
-        'AccountRegion':     show.get('region') or acct.get('region') or 'Unknown',
-        'AccountSeasonId':   _sv(pick('season_id')),
-        'AccountType':       _sv(pick('account_type')),
-        'AvatarUrl':         _img(avatar_id) or '',
-        'BannerUrl':         _img(banner_id) or '',
-        'BrMaxRank':         _sv(pick('br_rank')),
-        'BrRankPoint':       _sv(pick('br_points')),
-        'CsMaxRank':         _sv(pick('cs_rank')),
-        'CsRankPoint':       _sv(pick('cs_points')),
-        'EquippedWeapon':    weapon_ids,
-        'WeaponUrls':        _imgs(weapon_ids),
-        'ReleaseVersion':    show.get('version') or acct.get('version') or 'OB54',
-        'ShowBrRank':        _sv(pick('show_br_rank')),
-        'ShowCsRank':        _sv(pick('show_cs_rank')),
-        'Title':             _sv(pick('title')),
-        'HasElitePass':      _sv(pick('has_elite_pass')),
-        'IsDeleted':         _sv(pick('is_deleted')),
-        'PeriodicRank':      _sv(pick('periodic_rank')),
-        'PeriodicRankPoints': _sv(pick('periodic_rank_points')),
-        'BrPeakRankPos':     _sv(pick('peak_rank_pos')),
-        'CsPeakRankPos':     _sv(pick('cs_peak_rank_pos')),
-    }
-    clan = show.get('clan') or {}
-    guild = {
-        'GuildCapacity': _sv(clan.get('capacity')),
-        'GuildID':       _sv(clan.get('id')),
-        'GuildLevel':    _sv(clan.get('level')),
-        'GuildMember':   _sv(clan.get('members')),
-        'GuildName':     clan.get('name', 'No Guild'),
-        'GuildOwner':    _sv(clan.get('owner_id')),
-        'HonorPoint':    _sv(clan.get('honor_points')),
-    }
+    avatar_id = pick('avatar')
+    banner_id = pick('banner_id')
 
-    pet = show.get('pet')
-    cap = show.get('captain')
-    credit = show.get('credit_score')
-    social = show.get('social')
-    dc = show.get('diamond_cost')
+    active_skills = _parse_skills(skill_ids)
 
-    if pet:
-        pet['PetIdUrl'] = _img(pet.get('id')) or ''
-        pet['SkinUrl'] = _img(pet.get('skinId')) or ''
-        pet['SkillUrl'] = _img(pet.get('selectedSkillId')) or ''
-    if cap:
-        cap['AvatarUrl'] = _img(cap.get('headPic')) or ''
-        cap['BannerUrl'] = _img(cap.get('bannerId')) or ''
-        cap['WeaponUrls'] = _imgs(cap.get('weaponSkinShows', []))
     result = {
         'DEVELOPER': 'Tofazzal Hossain',
-        'AccountInfo': basic,
-        'AccountProfileInfo': {
-            'EquippedOutfit': outfit_ids,
-            'OutfitUrls': _imgs(outfit_ids),
-            'EquippedSkills': skill_ids,
+        'BasicInformation': {
+            'Name': show.get('nickname') or acct.get('nickname') or 'Unknown',
+            'NameUrl': _img(avatar_id) or '',
+            'UID': show.get('basic_raw', {}).get('accountId', 0),
+            'Level': f'{pick("level")} (Exp: {pick("exp")})',
+            'Region': show.get('region') or acct.get('region') or 'Unknown',
+            'Likes': pick('likes'),
+            'HonorScore': credit.get('creditScore', 0),
+            'CelebrityStatus': 'True' if pick('has_elite_pass') else 'False',
+            'TitleID': pick('title'),
+            'TitleUrl': _img(pick('title')) or '',
+            'Signature': social.get('signature', 'Not Found'),
         },
-        'GuildInfo': guild,
-        'PetInfo': pet,
-        'CaptainInfo': cap,
-        'CreditScoreInfo': credit,
-        'SocialInfo': social,
-        'DiamondCostRes': dc,
-        'ExtraInfo': show.get('basic_raw', {}),
-        'ProfileExtra': show.get('profile_raw', {}),
+        'ActivityInformation': {
+            'MostRecentOB': show.get('version') or acct.get('version') or 'Unknown',
+            'BooyahPass': 'Premium' if pick('has_elite_pass') else 'Basic',
+            'CurrentBpBadges': pick('badge_cnt'),
+            'BrRank': _rank_name(pick('br_points'), 'br'),
+            'CsRank': _rank_name(pick('cs_points'), 'cs'),
+            'ShowBrRank': 'True' if pick('show_br_rank') else 'False',
+            'ShowCsRank': 'True' if pick('show_cs_rank') else 'False',
+            'CreatedAt': _fmt_ts(pick('created')),
+            'LastLogin': _fmt_ts(pick('last_seen')),
+        },
+        'OverviewInformation': {
+            'AvatarID': avatar_id,
+            'AvatarUrl': _img(avatar_id) or '',
+            'BannerID': banner_id,
+            'BannerUrl': _img(banner_id) or '',
+            'EquippedWeapons': weapon_ids,
+            'WeaponUrls': _imgs(weapon_ids),
+            'EquippedOutfits': outfit_ids,
+            'OutfitUrls': _imgs(outfit_ids),
+            'EquippedSkills': active_skills,
+        },
+        'PetDetails': {
+            'Equipped': 'Yes' if pet and pet.get('isSelected') else 'No',
+            'PetName': pet.get('name', 'N/A') if pet else 'N/A',
+            'PetID': pet.get('id', 0) if pet else 0,
+            'PetIDUrl': _img(pet.get('id')) if pet else '',
+            'PetSkinID': pet.get('skinId', 0) if pet else 0,
+            'PetSkinUrl': _img(pet.get('skinId')) if pet else '',
+            'PetSkillID': pet.get('selectedSkillId', 0) if pet else 0,
+            'PetSkillUrl': _img(pet.get('selectedSkillId')) if pet else '',
+            'PetExp': pet.get('exp', 0) if pet else 0,
+            'PetLevel': pet.get('level', 0) if pet else 0,
+        } if pet else {'Equipped': 'No'},
+        'GuildInformation': {
+            'GuildName': clan.get('name', 'No Guild'),
+            'GuildID': clan.get('id', 0),
+            'GuildLevel': clan.get('level', 0),
+            'LiveMembers': f'{clan.get("members", 0)}/{clan.get("capacity", 0)}',
+        } if clan.get('name') else {'GuildName': 'No Guild'},
     }
-    return {k: v for k, v in result.items() if v is not None and v != {}}
+    return result
 
 _RANK_BR = [
     (1000, 1099, 'Bronze', 'I'),
@@ -509,10 +513,7 @@ def _fmt_ts(ts):
 
 def _skill_name(sid):
     if sid in (8, 1, 2, 3, 4): return None
-    return SKILL_NAMES.get(sid, f'Skill ID {sid}')
-
-def _is_prime(at):
-    return 'Prime' if at and int(at) > 0 else 'Free'
+    return SKILL_NAMES.get(sid, str(sid))
 
 def format_pretty_response(show, acct, uid_val=0):
     def pick(k):
@@ -531,23 +532,11 @@ def format_pretty_response(show, acct, uid_val=0):
     avatar_id = pick('avatar')
     banner_id = pick('banner_id')
 
-    active_skills = []
-    i = 0
-    while i < len(skill_ids):
-        if i + 1 < len(skill_ids) and skill_ids[i] == 8:
-            active_skills.append(f'{SKILL_NAMES.get(skill_ids[i+1], str(skill_ids[i+1]))} (Awakened)')
-            i += 2
-        elif skill_ids[i] in (1,2,3,4):
-            i += 1
-        else:
-            name = SKILL_NAMES.get(skill_ids[i], f'Skill {skill_ids[i]}')
-            active_skills.append(name)
-            i += 1
+    active_skills = _parse_skills(skill_ids)
 
     return {
         'DEVELOPER': 'Tofazzal Hossain',
         'BasicInformation': {
-            'PrimeLevel': _is_prime(pick('account_type')),
             'Name': show.get('nickname') or acct.get('nickname') or 'Unknown',
             'NameUrl': _img(avatar_id) or '',
             'UID': uid_val,
