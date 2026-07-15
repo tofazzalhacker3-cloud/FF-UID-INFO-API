@@ -238,6 +238,8 @@ def _img(item_id):
         return f'{CDN_URL}/{iid}.png'
     except: return None
 
+
+
 def parse_show(raw):
     msg = AccountPersonalShow_pb2.AccountPersonalShowInfo()
     msg.ParseFromString(raw)
@@ -245,7 +247,6 @@ def parse_show(raw):
     basic = data.get('basicInfo', {})
     clan = data.get('clanBasicInfo', {})
     profile = data.get('profileInfo', {})
-    weapon_ids = basic.get('weaponSkinShows', [])
     return {
         'nickname': basic.get('nickname', ''),
         'exp': basic.get('exp', 0),
@@ -276,8 +277,7 @@ def parse_show(raw):
         'version': basic.get('releaseVersion', ''),
         'clan_id': clan.get('clanId', 0),
         'match_likes': data.get('matchLikes', basic.get('liked', 0)),
-        'equip_level': basic.get('level', 0),
-        'weapon_ids': weapon_ids,
+        'weapon_ids': basic.get('weaponSkinShows', []),
         'clan': {
             'name': clan.get('clanName', ''),
             'id': clan.get('clanId', 0),
@@ -288,8 +288,20 @@ def parse_show(raw):
             'honor_points': clan.get('honorPoint', 0),
         } if clan else None,
         'outfit': profile.get('clothes', []) if profile else [],
+        'skills': profile.get('equipedSkills', []) if profile else [],
         'credit_score': data.get('creditScoreInfo'),
-        'news': data.get('accountNews'),
+        'pet': data.get('petInfo'),
+        'social': data.get('socialInfo'),
+        'diamond_cost': data.get('diamondCostRes'),
+        'captain': data.get('captainBasicInfo'),
+        'basic_raw': {k: v for k, v in basic.items() if k not in (
+            'nickname','exp','region','level','liked','badgeId','badgeCnt',
+            'bannerId','headPic','maxRank','rankingPoints','showBrRank',
+            'showCsRank','csMaxRank','csRankingPoints','seasonId','title',
+            'accountType','hasElitePass','isDeleted','periodicRank',
+            'periodicRankingPoints','peakRankPos','csPeakRankPos',
+            'lastLoginAt','createAt','releaseVersion','weaponSkinShows')},
+        'profile_raw': {k: v for k, v in profile.items() if k not in ('clothes','equipedSkills')},
     }
 
 def parse_account(raw):
@@ -315,6 +327,23 @@ def parse_account(raw):
 def _sv(val):
     return str(val) if val else "0"
 
+def _imgs(ids):
+    if not isinstance(ids, list): return []
+    return [_img(i) for i in ids if _img(i)]
+
+def _add_urls(d, *keys):
+    r = {}
+    for k in keys:
+        v = d.get(k)
+        if isinstance(v, list):
+            r[k] = v
+            r[f'{k}Urls'] = _imgs(v)
+        else:
+            r[k] = v
+            if isinstance(v, int) and v > 100:
+                r[f'{k}Url'] = _img(v) or ''
+    return r
+
 def format_response(show, acct):
     def pick(k):
         v = show.get(k) or acct.get(k)
@@ -323,12 +352,7 @@ def format_response(show, acct):
     banner_id = pick('banner_id')
     outfit_ids = show.get('outfit', [])
     weapon_ids = show.get('weapon_ids', [])
-    
-    # Fix: Ensure nickname is properly decoded as UTF-8
-    nickname = show.get('nickname') or acct.get('nickname') or 'Unknown'
-    if isinstance(nickname, bytes):
-        nickname = nickname.decode('utf-8', errors='ignore')
-    
+    skill_ids = show.get('skills', [])
     basic = {
         'AccountAvatarId':   _sv(avatar_id),
         'AccountBPBadges':   _sv(pick('badge_cnt')),
@@ -339,7 +363,7 @@ def format_response(show, acct):
         'AccountLastLogin':  _sv(pick('last_seen')),
         'AccountLevel':      _sv(pick('level')),
         'AccountLikes':      _sv(pick('likes')),
-        'AccountName':       nickname,
+        'AccountName':       show.get('nickname') or acct.get('nickname') or 'Unknown',
         'AccountRegion':     show.get('region') or acct.get('region') or 'Unknown',
         'AccountSeasonId':   _sv(pick('season_id')),
         'AccountType':       _sv(pick('account_type')),
@@ -350,7 +374,7 @@ def format_response(show, acct):
         'CsMaxRank':         _sv(pick('cs_rank')),
         'CsRankPoint':       _sv(pick('cs_points')),
         'EquippedWeapon':    weapon_ids,
-        'WeaponUrls':        [_img(w) for w in weapon_ids if _img(w)],
+        'WeaponUrls':        _imgs(weapon_ids),
         'ReleaseVersion':    show.get('version') or acct.get('version') or 'OB54',
         'ShowBrRank':        _sv(pick('show_br_rank')),
         'ShowCsRank':        _sv(pick('show_cs_rank')),
@@ -372,16 +396,40 @@ def format_response(show, acct):
         'GuildOwner':    _sv(clan.get('owner_id')),
         'HonorPoint':    _sv(clan.get('honor_points')),
     }
-    return {
+
+    pet = show.get('pet')
+    cap = show.get('captain')
+    credit = show.get('credit_score')
+    social = show.get('social')
+    dc = show.get('diamond_cost')
+
+    if pet:
+        pet['PetIdUrl'] = _img(pet.get('id')) or ''
+        pet['SkinUrl'] = _img(pet.get('skinId')) or ''
+        pet['SkillUrl'] = _img(pet.get('selectedSkillId')) or ''
+    if cap:
+        cap['AvatarUrl'] = _img(cap.get('headPic')) or ''
+        cap['BannerUrl'] = _img(cap.get('bannerId')) or ''
+        cap['WeaponUrls'] = _imgs(cap.get('weaponSkinShows', []))
+    result = {
         'AccountInfo': basic,
         'AccountProfileInfo': {
             'EquippedOutfit': outfit_ids,
-            'OutfitUrls': [_img(o) for o in outfit_ids if _img(o)],
+            'OutfitUrls': _imgs(outfit_ids),
+            'EquippedSkills': skill_ids,
+            'SkillUrls': _imgs(skill_ids),
         },
         'GuildInfo': guild,
-        'socialinfo': {},
+        'PetInfo': pet,
+        'CaptainInfo': cap,
+        'CreditScoreInfo': credit,
+        'SocialInfo': social,
+        'DiamondCostRes': dc,
+        'ExtraInfo': show.get('basic_raw', {}),
+        'ProfileExtra': show.get('profile_raw', {}),
         'DEVELOPER': 'Tofazzal Hossain',
     }
+    return {k: v for k, v in result.items() if v is not None and v != {}}
 
 def _parse_extra(e):
     if not isinstance(e, bytes) or len(e) < 2: return {}
