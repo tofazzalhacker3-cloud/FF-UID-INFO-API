@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 import sys, json, urllib.request, urllib.error, base64, hashlib, hmac, os, gzip, ssl
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, Response
 from Crypto.Cipher import AES as AES_Cipher
 from google.protobuf import json_format
 
 from proto import AccountPersonalShow_pb2
 
 app = Flask(__name__)
+app.config['JSON_SORT_KEYS'] = False
 
 AES_KEY = base64.b64decode("WWcmdGMlREV1aDYlWmNeOA==")
 AES_IV  = base64.b64decode("Nm95WkRyMjJFM3ljaGpNJQ==")
@@ -412,12 +413,12 @@ def format_response(show, acct):
         cap['BannerUrl'] = _img(cap.get('bannerId')) or ''
         cap['WeaponUrls'] = _imgs(cap.get('weaponSkinShows', []))
     result = {
+        'DEVELOPER': 'Tofazzal Hossain',
         'AccountInfo': basic,
         'AccountProfileInfo': {
             'EquippedOutfit': outfit_ids,
             'OutfitUrls': _imgs(outfit_ids),
             'EquippedSkills': skill_ids,
-            'SkillUrls': _imgs(skill_ids),
         },
         'GuildInfo': guild,
         'PetInfo': pet,
@@ -427,7 +428,6 @@ def format_response(show, acct):
         'DiamondCostRes': dc,
         'ExtraInfo': show.get('basic_raw', {}),
         'ProfileExtra': show.get('profile_raw', {}),
-        'DEVELOPER': 'Tofazzal Hossain',
     }
     return {k: v for k, v in result.items() if v is not None and v != {}}
 
@@ -495,7 +495,8 @@ def api():
         show_fields = player_show(target)
         account_fields = account_info(target)
         show = parse_show(show_fields); acct = parse_account(account_fields)
-        return jsonify(format_response(show, acct))
+        body = json.dumps(format_response(show, acct), sort_keys=False, ensure_ascii=False)
+        return Response(body, mimetype='application/json')
     except Exception as e:
         return jsonify({'error': str(e)[:300]}), 500
 
