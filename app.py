@@ -325,10 +325,7 @@ def format_response(show, acct):
     banner_id = pick('banner_id')
     outfit_ids = show.get('outfit', [])
     weapon_ids = show.get('weapon_ids', [])
-    # Fix: Ensure nickname is properly decoded as UTF-8
-nickname = show.get('nickname') or acct.get('nickname') or 'Unknown'
-if isinstance(nickname, bytes):
-    nickname = nickname.decode('utf-8', errors='ignore')
+    
     basic = {
         'AccountAvatarId':   _sv(avatar_id),
         'AccountBPBadges':   _sv(pick('badge_cnt')),
