@@ -431,6 +431,196 @@ def format_response(show, acct):
     }
     return {k: v for k, v in result.items() if v is not None and v != {}}
 
+_RANK_BR = [
+    (1000, 1099, 'Bronze', 'I'),
+    (1100, 1199, 'Bronze', 'II'),
+    (1200, 1299, 'Bronze', 'III'),
+    (1300, 1399, 'Silver', 'I'),
+    (1400, 1499, 'Silver', 'II'),
+    (1500, 1599, 'Silver', 'III'),
+    (1600, 1724, 'Gold', 'I'),
+    (1725, 1849, 'Gold', 'II'),
+    (1850, 1974, 'Gold', 'III'),
+    (1975, 2099, 'Gold', 'IV'),
+    (2100, 2224, 'Platinum', 'I'),
+    (2225, 2349, 'Platinum', 'II'),
+    (2350, 2474, 'Platinum', 'III'),
+    (2475, 2599, 'Platinum', 'IV'),
+    (2600, 2749, 'Diamond', 'I'),
+    (2750, 2899, 'Diamond', 'II'),
+    (2900, 3049, 'Diamond', 'III'),
+    (3050, 3199, 'Diamond', 'IV'),
+    (3200, 3599, 'Heroic', 'I'),
+    (3600, 3999, 'Heroic', 'II'),
+    (4000, 4399, 'Heroic', 'III'),
+    (4400, 4999, 'Elite Heroic', ''),
+    (5000, 5999, 'Master', ''),
+    (6000, 7999, 'Elite Master', ''),
+    (8000, 99999, 'Grandmaster', ''),
+]
+
+_CS_TIERS = ['Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Heroic', 'Elite Heroic', 'Master', 'Elite Master', 'Grandmaster']
+_ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX']
+
+def _rank_name(points, tier='br'):
+    if not points or points <= 0: return 'Unranked'
+    pts = int(points)
+    if pts > 99999: return 'Unranked'
+    if tier == 'br':
+        if pts < 1000: return f'Unranked ({pts})'
+        table = _RANK_BR
+        for lo, hi, name, sub in table:
+            if lo <= pts <= hi:
+                label = f'{name} {sub}' if sub else name
+                return f'{label} ({pts})'
+        return f'Grandmaster ({pts})'
+    if pts < 10: return 'Bronze'
+    idx = (pts // 10) - 1
+    stars = pts // 10
+    sub = _ROMAN[pts % 10] if 1 <= (pts % 10) <= 4 else ''
+    name = _CS_TIERS[idx] if idx < len(_CS_TIERS) else 'Grandmaster'
+    label = f'{name} {sub}' if sub else name
+    return f'{label} ({stars} Star)'
+
+SKILL_NAMES = {
+    16: 'Maxim (Passive)', 706: 'Moco Enigma (Passive)', 4806: 'Clint (Active)',
+    606: 'Misha (Passive)', 1206: 'Wukong (Active)', 8: 'Awakening', 1: 'Slot 1',
+    2: 'Slot 2', 3: 'Slot 3', 4: 'Slot 4',
+}
+
+BATTLE_TAG_NAMES = {
+    'PlayerBattleTagID_MELEE': 'Battle Card - Under the Eclipse',
+    'PlayerBattleTagID_SNIPER': 'Battle Card - Sniper',
+    'PlayerBattleTagID_AMBUSH': 'Battle Card - Ambush',
+    'PlayerBattleTagID_DOMINATION': 'Battle Card - Domination',
+    'PlayerBattleTagID_LEADER': 'Battle Card - Leader',
+    'PlayerBattleTagID_BESTPARTNER': 'Battle Card - Best Partner',
+    'PlayerBattleTagID_RAMPAGE': 'Battle Card - Rampage',
+    'PlayerBattleTagID_PEACEMAKER': 'Battle Card - Peacemaker',
+    'PlayerBattleTagID_SHORTSTOP': 'Battle Card - Shortstop',
+    'PlayerBattleTagID_UNCROWN': 'Battle Card - Uncrown',
+}
+
+def _fmt_ts(ts):
+    if not ts or ts == '0': return None
+    import datetime
+    try: return datetime.datetime.fromtimestamp(int(ts)).strftime('%d %B %Y at %I:%M:%S %p (IST)')
+    except: return str(ts)
+
+def _skill_name(sid):
+    if sid in (8, 1, 2, 3, 4): return None
+    return SKILL_NAMES.get(sid, f'Skill ID {sid}')
+
+def _is_prime(at):
+    return 'Prime' if at and int(at) > 0 else 'Free'
+
+def format_pretty_response(show, acct, uid_val=0):
+    def pick(k):
+        v = show.get(k) or acct.get(k)
+        return v if v else 0
+
+    basic = show
+    social = show.get('social') or {}
+    pet = show.get('pet')
+    cap = show.get('captain')
+    credit = show.get('credit_score') or {}
+    clan = show.get('clan') or {}
+    outfit_ids = show.get('outfit', [])
+    weapon_ids = show.get('weapon_ids', [])
+    skill_ids = show.get('skills', [])
+    avatar_id = pick('avatar')
+    banner_id = pick('banner_id')
+
+    active_skills = []
+    i = 0
+    while i < len(skill_ids):
+        if i + 1 < len(skill_ids) and skill_ids[i] == 8:
+            active_skills.append(f'{SKILL_NAMES.get(skill_ids[i+1], str(skill_ids[i+1]))} (Awakened)')
+            i += 2
+        elif skill_ids[i] in (1,2,3,4):
+            i += 1
+        else:
+            name = SKILL_NAMES.get(skill_ids[i], f'Skill {skill_ids[i]}')
+            active_skills.append(name)
+            i += 1
+
+    return {
+        'DEVELOPER': 'Tofazzal Hossain',
+        'BasicInformation': {
+            'PrimeLevel': _is_prime(pick('account_type')),
+            'Name': show.get('nickname') or acct.get('nickname') or 'Unknown',
+            'NameUrl': _img(avatar_id) or '',
+            'UID': uid_val,
+            'Level': f'{pick("level")} (Exp: {pick("exp")})',
+            'Region': show.get('region') or acct.get('region') or 'Unknown',
+            'Likes': pick('likes'),
+            'HonorScore': credit.get('creditScore', 0),
+            'CelebrityStatus': 'True' if pick('has_elite_pass') else 'False',
+            'TitleID': pick('title'),
+            'TitleUrl': _img(pick('title')) or '',
+            'Signature': social.get('signature', 'Not Found'),
+        },
+        'ActivityInformation': {
+            'MostRecentOB': show.get('version') or acct.get('version') or 'Unknown',
+            'BooyahPass': 'Premium' if pick('has_elite_pass') else 'Basic',
+            'CurrentBpBadges': pick('badge_cnt'),
+            'BrRank': _rank_name(pick('br_points'), 'br'),
+            'CsRank': _rank_name(pick('cs_points'), 'cs'),
+            'Gender': social.get('gender', 'Unknown').replace('Gender_', ''),
+            'ShowRank': social.get('rankShow', 'Unknown').replace('RankShow_', ''),
+            'ShowBrRank': 'True' if pick('show_br_rank') else 'False',
+            'ShowCsRank': 'True' if pick('show_cs_rank') else 'False',
+            'Language': social.get('language', 'Unknown').replace('Language_', ''),
+            'CreatedAt': _fmt_ts(pick('created')),
+            'LastLogin': _fmt_ts(pick('last_seen')),
+        },
+        'OverviewInformation': {
+            'AvatarID': avatar_id,
+            'AvatarUrl': _img(avatar_id) or '',
+            'BannerID': banner_id,
+            'BannerUrl': _img(banner_id) or '',
+            'EquippedWeapons': weapon_ids,
+            'WeaponUrls': _imgs(weapon_ids),
+            'EquippedOutfits': outfit_ids,
+            'OutfitUrls': _imgs(outfit_ids),
+            'EquippedSkills': [s for s in active_skills if s],
+            'EquippedBattleCard': BATTLE_TAG_NAMES.get((social.get('battleTag') or [None])[0] if isinstance(social.get('battleTag'), list) else None, 'Not Found'),
+            'EquippedBattleTag': social.get('battleTag', []),
+        },
+        'PetDetails': {
+            'Equipped': 'Yes' if pet and pet.get('isSelected') else 'No',
+            'PetName': pet.get('name', 'N/A') if pet else 'N/A',
+            'PetID': pet.get('id', 0) if pet else 0,
+            'PetIDUrl': _img(pet.get('id')) if pet else '',
+            'PetSkinID': pet.get('skinId', 0) if pet else 0,
+            'PetSkinUrl': _img(pet.get('skinId')) if pet else '',
+            'PetSkillID': pet.get('selectedSkillId', 0) if pet else 0,
+            'PetSkillUrl': _img(pet.get('selectedSkillId')) if pet else '',
+            'PetExp': pet.get('exp', 0) if pet else 0,
+            'PetLevel': pet.get('level', 0) if pet else 0,
+        } if pet else {'Equipped': 'No'},
+        'GuildInformation': {
+            'GuildName': clan.get('name', 'No Guild'),
+            'GuildID': clan.get('id', 0),
+            'GuildLevel': clan.get('level', 0),
+            'LiveMembers': f'{clan.get("members", 0)}/{clan.get("capacity", 0)}',
+            'LeaderInformation': {
+                'LeaderName': cap.get('nickname', 'N/A') if cap else 'N/A',
+                'LeaderUID': cap.get('accountId', 0) if cap else 0,
+                'LeaderLevel': f'{cap.get("level", 0)} (Exp: {cap.get("exp", 0)})' if cap else 'N/A',
+                'LeaderRegion': cap.get('region', 'N/A') if cap else 'N/A',
+                'LeaderAvatarUrl': _img(cap.get('headPic')) if cap else '',
+                'LeaderBannerUrl': _img(cap.get('bannerId')) if cap else '',
+                'LeaderBooyahPass': 'Premium' if cap and cap.get('hasElitePass') else 'Basic',
+                'LeaderCreatedAt': _fmt_ts(cap.get('createAt')) if cap else 'N/A',
+                'LeaderLastLogin': _fmt_ts(cap.get('lastLoginAt')) if cap else 'N/A',
+                'LeaderMostRecentOB': cap.get('releaseVersion', 'N/A') if cap else 'N/A',
+                'LeaderBrRank': _rank_name(cap.get('rankingPoints', 0) if cap else 0, 'br'),
+                'LeaderCsRank': _rank_name(cap.get('csRankingPoints', 0) if cap else 0, 'cs'),
+            } if cap else {'LeaderName': 'N/A'},
+        } if clan.get('name') else {'GuildName': 'No Guild'},
+    }
+
 def _parse_extra(e):
     if not isinstance(e, bytes) or len(e) < 2: return {}
     ex = _msg(e)
@@ -495,7 +685,11 @@ def api():
         show_fields = player_show(target)
         account_fields = account_info(target)
         show = parse_show(show_fields); acct = parse_account(account_fields)
-        body = json.dumps(format_response(show, acct), sort_keys=False, ensure_ascii=False)
+        mode = request.args.get('mode', 'simple')
+        if mode == 'full':
+            body = json.dumps(format_pretty_response(show, acct, target), sort_keys=False, ensure_ascii=False)
+        else:
+            body = json.dumps(format_response(show, acct), sort_keys=False, ensure_ascii=False)
         return Response(body, mimetype='application/json')
     except Exception as e:
         return jsonify({'error': str(e)[:300]}), 500
