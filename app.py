@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 import sys, json, urllib.request, urllib.error, base64, hashlib, hmac, os, gzip, ssl
-import io, asyncio, httpx
-from flask import Flask, request, jsonify, Response, send_file
+from flask import Flask, request, jsonify, Response
 from Crypto.Cipher import AES as AES_Cipher
 from google.protobuf import json_format
-from PIL import Image, ImageDraw, ImageFont
-import concurrent.futures
 
 from proto import AccountPersonalShow_pb2
 
@@ -17,24 +14,6 @@ AES_IV  = base64.b64decode("Nm95WkRyMjJFM3ljaGpNJQ==")
 CLIENT_SECRET = "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
 MSDK_IP = os.environ.get('MSDK_IP', '') or '3.6.245.111'
 ACCOUNT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'account.json')
-
-# CDN URL for icons
-ICON_CDN_BASE64 = "aHR0cHM6Ly9jZG4uanNkZWxpdnIubmV0L2doL1NoYWhHQ3JlYXRvci9pY29uQG1haW4vUE5H"
-ICON_CDN_URL = base64.b64decode(ICON_CDN_BASE64).decode("utf-8")
-
-# Font files
-current_dir = os.path.dirname(os.path.abspath(__file__))
-FONT_FILE = os.path.join(current_dir, "arial_unicode_bold.otf")
-FONT_CHEROKEE = os.path.join(current_dir, "NotoSansCherokee.ttf")
-
-# Banner generation constants
-AVATAR_ZOOM = 1.26
-AVATAR_SHIFT_Y = 0
-AVATAR_SHIFT_X = 0
-BANNER_START_X = 0.25
-BANNER_START_Y = 0.29
-BANNER_END_X = 0.81
-BANNER_END_Y = 0.65
 
 _session = {'acc': None, 'jwt': None}
 
@@ -239,6 +218,10 @@ def account_info(target_uid):
     body = _pack(1, 0, _varint(target_uid)) + _pack(2, 0, _varint(4))
     return _req_raw('GetAccountInfoByAccountID', body)
 
+def gallery_info(target_uid):
+    body = _pack(1, 0, _varint(target_uid)) + _pack(3, 2, _session['acc']['open_id'].encode())
+    return _req_raw('GetPlayerGalleryShowInfo', body)
+
 def _ts(v):
     import datetime
     return datetime.datetime.fromtimestamp(v).strftime('%Y-%m-%d %H:%M') if isinstance(v, int) and v > 1700000000 else None
@@ -246,13 +229,17 @@ def _ts(v):
 def _s(v):
     return v.decode('utf-8', errors='ignore') if isinstance(v, bytes) else ''
 
+CDN_URL = 'https://cdn.jsdelivr.net/gh/ShahGCreator/icon@main/PNG'
+
 def _img(item_id):
     if not item_id: return None
     try:
         iid = int(str(item_id).lstrip('0'))
         if iid < 100: return None
-        return f'{ICON_CDN_URL}/{iid}.png'
+        return f'{CDN_URL}/{iid}.png'
     except: return None
+
+
 
 def parse_show(raw):
     msg = AccountPersonalShow_pb2.AccountPersonalShowInfo()
@@ -338,139 +325,344 @@ def parse_account(raw):
         'version': _s(f.get(50)),
     }
 
-# ==================== BANNER GENERATION FUNCTIONS ====================
+def _sv(val):
+    return str(val) if val else "0"
 
-def load_unicode_font(size, font_path=FONT_FILE):
-    try:
-        if os.path.exists(font_path):
-            return ImageFont.truetype(font_path, size)
-    except Exception:
-        pass
-    return ImageFont.load_default()
+def _imgs(ids):
+    if not isinstance(ids, list): return []
+    return [_img(i) for i in ids if _img(i)]
 
-async def fetch_icon_bytes(item_id):
-    if not item_id or str(item_id) in ("0", "None"):
-        return None
-    try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-            resp = await client.get(f"{ICON_CDN_URL}/{item_id}.png")
-            if resp.status_code == 200:
-                return resp.content
-    except Exception:
-        pass
-    return None
+def _add_urls(d, *keys):
+    r = {}
+    for k in keys:
+        v = d.get(k)
+        if isinstance(v, list):
+            r[k] = v
+            r[f'{k}Urls'] = _imgs(v)
+        else:
+            r[k] = v
+            if isinstance(v, int) and v > 100:
+                r[f'{k}Url'] = _img(v) or ''
+    return r
 
-def bytes_to_image(img_bytes):
-    if img_bytes:
-        try:
-            return Image.open(io.BytesIO(img_bytes)).convert("RGBA")
-        except Exception:
-            pass
-    return Image.new("RGBA", (100, 100), (0, 0, 0, 0))
+def _parse_skills(skill_ids):
+    seen = set()
+    result = []
+    i = 0
+    while i < len(skill_ids):
+        sid = skill_ids[i]
+        if sid in (1, 2, 3, 4, 8):
+            i += 1
+            continue
+        if sid not in seen:
+            seen.add(sid)
+            result.append(SKILL_NAMES.get(sid, str(sid)))
+        i += 1
+    return result
 
-def is_cherokee(ch):
-    return 0x13A0 <= ord(ch) <= 0x13FF or 0xAB70 <= ord(ch) <= 0xABBF
+def format_response(show, acct):
+    def pick(k):
+        v = show.get(k) or acct.get(k)
+        return v if v else 0
+    social = show.get('social') or {}
+    pet = show.get('pet')
+    cap = show.get('captain')
+    credit = show.get('credit_score') or {}
+    clan = show.get('clan') or {}
+    outfit_ids = show.get('outfit', [])
+    weapon_ids = show.get('weapon_ids', [])
+    skill_ids = show.get('skills', [])
+    avatar_id = pick('avatar')
+    banner_id = pick('banner_id')
 
-def build_banner_image(name, level, guild, avatar_bytes, banner_bytes, pin_bytes):
-    avatar_img = bytes_to_image(avatar_bytes)
-    banner_img = bytes_to_image(banner_bytes)
-    pin_img = bytes_to_image(pin_bytes)
+    active_skills = _parse_skills(skill_ids)
 
-    TARGET_HEIGHT = 400
+    result = {
+        'DEVELOPER': 'Tofazzal Hossain',
+        'BasicInformation': {
+            'Name': show.get('nickname') or acct.get('nickname') or 'Unknown',
+            'NameUrl': _img(avatar_id) or '',
+            'UID': show.get('basic_raw', {}).get('accountId', 0),
+            'Level': f'{pick("level")} (Exp: {pick("exp")})',
+            'Region': show.get('region') or acct.get('region') or 'Unknown',
+            'Likes': pick('likes'),
+            'HonorScore': credit.get('creditScore', 0),
+            'CelebrityStatus': 'True' if pick('has_elite_pass') else 'False',
+            'TitleID': pick('title'),
+            'TitleUrl': _img(pick('title')) or '',
+            'Signature': social.get('signature', 'Not Found'),
+        },
+        'ActivityInformation': {
+            'MostRecentOB': show.get('version') or acct.get('version') or 'Unknown',
+            'BooyahPass': 'Premium' if pick('has_elite_pass') else 'Basic',
+            'CurrentBpBadges': pick('badge_cnt'),
+            'BrRank': _rank_name(pick('br_points'), 'br'),
+            'CsRank': _rank_name(pick('cs_points'), 'cs'),
+            'ShowBrRank': 'True' if pick('show_br_rank') else 'False',
+            'ShowCsRank': 'True' if pick('show_cs_rank') else 'False',
+            'CreatedAt': _fmt_ts(pick('created')),
+            'LastLogin': _fmt_ts(pick('last_seen')),
+        },
+        'OverviewInformation': {
+            'AvatarID': avatar_id,
+            'AvatarUrl': _img(avatar_id) or '',
+            'BannerID': banner_id,
+            'BannerUrl': _img(banner_id) or '',
+            'EquippedWeapons': weapon_ids,
+            'WeaponUrls': _imgs(weapon_ids),
+            'EquippedOutfits': outfit_ids,
+            'OutfitUrls': _imgs(outfit_ids),
+            'EquippedSkills': active_skills,
+        },
+        'PetDetails': {
+            'Equipped': 'Yes' if pet and pet.get('isSelected') else 'No',
+            'PetName': pet.get('name', 'N/A') if pet else 'N/A',
+            'PetID': pet.get('id', 0) if pet else 0,
+            'PetIDUrl': _img(pet.get('id')) if pet else '',
+            'PetSkinID': pet.get('skinId', 0) if pet else 0,
+            'PetSkinUrl': _img(pet.get('skinId')) if pet else '',
+            'PetSkillID': pet.get('selectedSkillId', 0) if pet else 0,
+            'PetSkillUrl': _img(pet.get('selectedSkillId')) if pet else '',
+            'PetExp': pet.get('exp', 0) if pet else 0,
+            'PetLevel': pet.get('level', 0) if pet else 0,
+        } if pet else {'Equipped': 'No'},
+        'GuildInformation': {
+            'GuildName': clan.get('name', 'No Guild'),
+            'GuildID': clan.get('id', 0),
+            'GuildLevel': clan.get('level', 0),
+            'LiveMembers': f'{clan.get("members", 0)}/{clan.get("capacity", 0)}',
+        } if clan.get('name') else {'GuildName': 'No Guild'},
+    }
+    return result
 
-    zoom_size = int(TARGET_HEIGHT * AVATAR_ZOOM)
-    avatar_img = avatar_img.resize((zoom_size, zoom_size), Image.LANCZOS)
-    c = zoom_size // 2
-    h = TARGET_HEIGHT // 2
-    avatar_img = avatar_img.crop((
-        c - h - AVATAR_SHIFT_X, c - h - AVATAR_SHIFT_Y,
-        c + h - AVATAR_SHIFT_X, c + h - AVATAR_SHIFT_Y
-    ))
+_RANK_BR = [
+    (1000, 1099, 'Bronze', 'I'),
+    (1100, 1199, 'Bronze', 'II'),
+    (1200, 1299, 'Bronze', 'III'),
+    (1300, 1399, 'Silver', 'I'),
+    (1400, 1499, 'Silver', 'II'),
+    (1500, 1599, 'Silver', 'III'),
+    (1600, 1724, 'Gold', 'I'),
+    (1725, 1849, 'Gold', 'II'),
+    (1850, 1974, 'Gold', 'III'),
+    (1975, 2099, 'Gold', 'IV'),
+    (2100, 2224, 'Platinum', 'I'),
+    (2225, 2349, 'Platinum', 'II'),
+    (2350, 2474, 'Platinum', 'III'),
+    (2475, 2599, 'Platinum', 'IV'),
+    (2600, 2749, 'Diamond', 'I'),
+    (2750, 2899, 'Diamond', 'II'),
+    (2900, 3049, 'Diamond', 'III'),
+    (3050, 3199, 'Diamond', 'IV'),
+    (3200, 3599, 'Heroic', 'I'),
+    (3600, 3999, 'Heroic', 'II'),
+    (4000, 4399, 'Heroic', 'III'),
+    (4400, 4999, 'Elite Heroic', ''),
+    (5000, 5999, 'Master', ''),
+    (6000, 7999, 'Elite Master', ''),
+    (8000, 99999, 'Grandmaster', ''),
+]
 
-    banner_img = banner_img.rotate(3, expand=True)
-    bw, bh = banner_img.size
-    banner_img = banner_img.crop((bw * BANNER_START_X, bh * BANNER_START_Y, bw * BANNER_END_X, bh * BANNER_END_Y))
-    bw, bh = banner_img.size
-    banner_img = banner_img.resize((int(TARGET_HEIGHT * (bw / bh) * 2), TARGET_HEIGHT), Image.LANCZOS)
+_CS_TIERS = ['Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Heroic', 'Elite Heroic', 'Master', 'Elite Master', 'Grandmaster']
+_ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX']
 
-    final = Image.new("RGBA", (avatar_img.width + banner_img.width, TARGET_HEIGHT))
-    final.paste(avatar_img, (0, 0))
-    final.paste(banner_img, (avatar_img.width, 0))
+def _rank_name(points, tier='br'):
+    if not points or points <= 0: return 'Unranked'
+    pts = int(points)
+    if pts > 99999: return 'Unranked'
+    if tier == 'br':
+        if pts < 1000: return f'Unranked ({pts})'
+        table = _RANK_BR
+        for lo, hi, name, sub in table:
+            if lo <= pts <= hi:
+                label = f'{name} {sub}' if sub else name
+                return f'{label} ({pts})'
+        return f'Grandmaster ({pts})'
+    if pts < 10: return 'Bronze'
+    idx = (pts // 10) - 1
+    stars = pts // 10
+    sub = _ROMAN[pts % 10] if 1 <= (pts % 10) <= 4 else ''
+    name = _CS_TIERS[idx] if idx < len(_CS_TIERS) else 'Grandmaster'
+    label = f'{name} {sub}' if sub else name
+    return f'{label} ({stars} Star)'
 
-    draw = ImageDraw.Draw(final)
-    font_big = load_unicode_font(125)
-    font_big_c = load_unicode_font(125, FONT_CHEROKEE)
-    font_small = load_unicode_font(95)
-    font_small_c = load_unicode_font(95, FONT_CHEROKEE)
-    font_lvl = load_unicode_font(50)
+SKILL_NAMES = {
+    16: 'Maxim (Passive)', 706: 'Moco Enigma (Passive)', 4806: 'Clint (Active)',
+    606: 'Misha (Passive)', 1206: 'Wukong (Active)', 8: 'Awakening', 1: 'Slot 1',
+    2: 'Slot 2', 3: 'Slot 3', 4: 'Slot 4',
+}
 
-    def draw_text(x, y, text, f_main, f_alt, stroke):
-        text = text or ""
-        cx = x
-        for ch in text:
-            f = f_alt if is_cherokee(ch) else f_main
-            for dx in range(-stroke, stroke + 1):
-                for dy in range(-stroke, stroke + 1):
-                    draw.text((cx + dx, y + dy), ch, font=f, fill="black")
-            draw.text((cx, y), ch, font=f, fill="white")
-            cx += f.getlength(ch)
+BATTLE_TAG_NAMES = {
+    'PlayerBattleTagID_MELEE': 'Battle Card - Under the Eclipse',
+    'PlayerBattleTagID_SNIPER': 'Battle Card - Sniper',
+    'PlayerBattleTagID_AMBUSH': 'Battle Card - Ambush',
+    'PlayerBattleTagID_DOMINATION': 'Battle Card - Domination',
+    'PlayerBattleTagID_LEADER': 'Battle Card - Leader',
+    'PlayerBattleTagID_BESTPARTNER': 'Battle Card - Best Partner',
+    'PlayerBattleTagID_RAMPAGE': 'Battle Card - Rampage',
+    'PlayerBattleTagID_PEACEMAKER': 'Battle Card - Peacemaker',
+    'PlayerBattleTagID_SHORTSTOP': 'Battle Card - Shortstop',
+    'PlayerBattleTagID_UNCROWN': 'Battle Card - Uncrown',
+}
 
-    draw_text(avatar_img.width + 65, 40, name or "Unknown", font_big, font_big_c, 4)
-    draw_text(avatar_img.width + 65, 220, guild or "", font_small, font_small_c, 3)
+def _fmt_ts(ts):
+    if not ts or ts == '0': return None
+    import datetime
+    try: return datetime.datetime.fromtimestamp(int(ts)).strftime('%d %B %Y at %I:%M:%S %p (IST)')
+    except: return str(ts)
 
-    if pin_img.size != (100, 100):
-        pin_img = pin_img.resize((130, 130))
-        final.paste(pin_img, (0, TARGET_HEIGHT - 130), pin_img)
+def _skill_name(sid):
+    if sid in (8, 1, 2, 3, 4): return None
+    return SKILL_NAMES.get(sid, str(sid))
 
-    lvl = f"Lvl.{level or 0}"
-    w, h_txt = draw.textbbox((0, 0), lvl, font=font_lvl)[2:]
-    draw.rectangle([final.width - w - 60, TARGET_HEIGHT - h_txt - 50, final.width, TARGET_HEIGHT], fill="black")
-    draw.text((final.width - w - 30, TARGET_HEIGHT - h_txt - 40), lvl, font=font_lvl, fill="white")
+def format_pretty_response(show, acct, uid_val=0):
+    def pick(k):
+        v = show.get(k) or acct.get(k)
+        return v if v else 0
 
-    out = io.BytesIO()
-    final.save(out, "PNG")
-    out.seek(0)
-    return out
+    basic = show
+    social = show.get('social') or {}
+    pet = show.get('pet')
+    cap = show.get('captain')
+    credit = show.get('credit_score') or {}
+    clan = show.get('clan') or {}
+    outfit_ids = show.get('outfit', [])
+    weapon_ids = show.get('weapon_ids', [])
+    skill_ids = show.get('skills', [])
+    avatar_id = pick('avatar')
+    banner_id = pick('banner_id')
 
-async def generate_banner_png(raw_data):
-    """Generate banner image from player data"""
-    basic = raw_data.get("basicInfo", {})
-    clan = raw_data.get("clanBasicInfo", {})
+    active_skills = _parse_skills(skill_ids)
 
-    name = basic.get("nickname")
-    level = basic.get("level")
-    guild = clan.get("clanName")
-    avatar_id = basic.get("headPic")
-    banner_id = basic.get("bannerId")
-    pin_id = basic.get("pinId")
+    return {
+        'DEVELOPER': 'Tofazzal Hossain',
+        'BasicInformation': {
+            'Name': show.get('nickname') or acct.get('nickname') or 'Unknown',
+            'NameUrl': _img(avatar_id) or '',
+            'UID': uid_val,
+            'Level': f'{pick("level")} (Exp: {pick("exp")})',
+            'Region': show.get('region') or acct.get('region') or 'Unknown',
+            'Likes': pick('likes'),
+            'HonorScore': credit.get('creditScore', 0),
+            'CelebrityStatus': 'True' if pick('has_elite_pass') else 'False',
+            'TitleID': pick('title'),
+            'TitleUrl': _img(pick('title')) or '',
+            'Signature': social.get('signature', 'Not Found'),
+        },
+        'ActivityInformation': {
+            'MostRecentOB': show.get('version') or acct.get('version') or 'Unknown',
+            'BooyahPass': 'Premium' if pick('has_elite_pass') else 'Basic',
+            'CurrentBpBadges': pick('badge_cnt'),
+            'BrRank': _rank_name(pick('br_points'), 'br'),
+            'CsRank': _rank_name(pick('cs_points'), 'cs'),
+            'Gender': social.get('gender', 'Unknown').replace('Gender_', ''),
+            'ShowRank': social.get('rankShow', 'Unknown').replace('RankShow_', ''),
+            'ShowBrRank': 'True' if pick('show_br_rank') else 'False',
+            'ShowCsRank': 'True' if pick('show_cs_rank') else 'False',
+            'Language': social.get('language', 'Unknown').replace('Language_', ''),
+            'CreatedAt': _fmt_ts(pick('created')),
+            'LastLogin': _fmt_ts(pick('last_seen')),
+        },
+        'OverviewInformation': {
+            'AvatarID': avatar_id,
+            'AvatarUrl': _img(avatar_id) or '',
+            'BannerID': banner_id,
+            'BannerUrl': _img(banner_id) or '',
+            'EquippedWeapons': weapon_ids,
+            'WeaponUrls': _imgs(weapon_ids),
+            'EquippedOutfits': outfit_ids,
+            'OutfitUrls': _imgs(outfit_ids),
+            'EquippedSkills': [s for s in active_skills if s],
+            'EquippedBattleCard': BATTLE_TAG_NAMES.get((social.get('battleTag') or [None])[0] if isinstance(social.get('battleTag'), list) else None, 'Not Found'),
+            'EquippedBattleTag': social.get('battleTag', []),
+        },
+        'PetDetails': {
+            'Equipped': 'Yes' if pet and pet.get('isSelected') else 'No',
+            'PetName': pet.get('name', 'N/A') if pet else 'N/A',
+            'PetID': pet.get('id', 0) if pet else 0,
+            'PetIDUrl': _img(pet.get('id')) if pet else '',
+            'PetSkinID': pet.get('skinId', 0) if pet else 0,
+            'PetSkinUrl': _img(pet.get('skinId')) if pet else '',
+            'PetSkillID': pet.get('selectedSkillId', 0) if pet else 0,
+            'PetSkillUrl': _img(pet.get('selectedSkillId')) if pet else '',
+            'PetExp': pet.get('exp', 0) if pet else 0,
+            'PetLevel': pet.get('level', 0) if pet else 0,
+        } if pet else {'Equipped': 'No'},
+        'GuildInformation': {
+            'GuildName': clan.get('name', 'No Guild'),
+            'GuildID': clan.get('id', 0),
+            'GuildLevel': clan.get('level', 0),
+            'LiveMembers': f'{clan.get("members", 0)}/{clan.get("capacity", 0)}',
+            'LeaderInformation': {
+                'LeaderName': cap.get('nickname', 'N/A') if cap else 'N/A',
+                'LeaderUID': cap.get('accountId', 0) if cap else 0,
+                'LeaderLevel': f'{cap.get("level", 0)} (Exp: {cap.get("exp", 0)})' if cap else 'N/A',
+                'LeaderRegion': cap.get('region', 'N/A') if cap else 'N/A',
+                'LeaderAvatarUrl': _img(cap.get('headPic')) if cap else '',
+                'LeaderBannerUrl': _img(cap.get('bannerId')) if cap else '',
+                'LeaderBooyahPass': 'Premium' if cap and cap.get('hasElitePass') else 'Basic',
+                'LeaderCreatedAt': _fmt_ts(cap.get('createAt')) if cap else 'N/A',
+                'LeaderLastLogin': _fmt_ts(cap.get('lastLoginAt')) if cap else 'N/A',
+                'LeaderMostRecentOB': cap.get('releaseVersion', 'N/A') if cap else 'N/A',
+                'LeaderBrRank': _rank_name(cap.get('rankingPoints', 0) if cap else 0, 'br'),
+                'LeaderCsRank': _rank_name(cap.get('csRankingPoints', 0) if cap else 0, 'cs'),
+            } if cap else {'LeaderName': 'N/A'},
+        } if clan.get('name') else {'GuildName': 'No Guild'},
+    }
 
-    avatar_bytes, banner_bytes, pin_bytes = await asyncio.gather(
-        fetch_icon_bytes(avatar_id),
-        fetch_icon_bytes(banner_id),
-        fetch_icon_bytes(pin_id),
-    )
+def _parse_extra(e):
+    if not isinstance(e, bytes) or len(e) < 2: return {}
+    ex = _msg(e)
+    r = {'region': _s(ex.get(1)), 'level': ex.get(2), 'rank': ex.get(3),
+         'max_level': ex.get(4), 'friend_id': ex.get(5), 'item_id': ex.get(6),
+         'item_extra_id': ex.get(7), 'value': ex.get(8), 'key': _s(ex.get(9)),
+         'expire_time': ex.get(10), 'leaderboard_id': ex.get(11),
+         'weapon_id': ex.get(12), 'title_cfg_id': ex.get(13)}
+    if r.get('item_id'): r['item_url'] = _img(r['item_id'])
+    if r.get('weapon_id'): r['weapon_url'] = _img(r['weapon_id'])
+    return r
 
-    loop = asyncio.get_event_loop()
-    with concurrent.futures.ThreadPoolExecutor() as pool:
-        img_io = await loop.run_in_executor(
-            pool, build_banner_image, name, level, guild, avatar_bytes, banner_bytes, pin_bytes
-        )
-    return img_io
+def _parse_gallery_show_info(data):
+    sub = _each_field(data)
+    info_type = None; items = []
+    for fn, _, v in sub:
+        if fn == 1: info_type = v
+        elif fn == 2 and isinstance(v, bytes):
+            si = _msg(v)
+            item = {'type': si.get(1), 'sub_type': si.get(2), 'is_extra': si.get(3),
+                    'position_x': si.get(4), 'position_y': si.get(5),
+                    'extra_info': _parse_extra(si.get(6))}
+            items.append(item)
+    return {'info_type': info_type, 'items': items}
 
-def sync_generate_banner(raw_data):
-    """Synchronous wrapper for banner generation"""
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        return loop.run_until_complete(generate_banner_png(raw_data))
-    finally:
-        loop.close()
-
-# ==================== FLASK ROUTES ====================
+def parse_gallery(raw):
+    fields = _each_field(raw)
+    left = []; right = []
+    version = None
+    for fn, wt, v in fields:
+        if fn == 1: version = v
+        elif fn == 2: left.append(_parse_gallery_show_info(v))
+        elif fn == 3: right.append(_parse_gallery_show_info(v))
+    return {'version': version, 'left': left, 'right': right}
 
 @app.route('/')
 def index():
     return 'FF UID TO INFO API. Usage: /api?uid=UID'
+
+@app.route('/api/auth/grant', methods=['POST'])
+def auth_grant():
+    data = request.get_json(silent=True) or {}
+    uid = data.get('uid', request.args.get('uid'))
+    pw = data.get('password', request.args.get('password'))
+    if not uid or not pw:
+        return jsonify({'success': False, 'error': 'uid and password required'}), 400
+    try:
+        t = msdk('https://ffmconnect.ppmainecoonghj.com/api/v2/oauth/guest/token:grant',
+                 {'client_id': 100067, 'client_secret': CLIENT_SECRET, 'client_type': 2,
+                  'password': pw, 'response_type': 'token', 'uid': uid})
+        return jsonify({'success': True, 'data': t.get('data', {})})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)[:300]}), 500
 
 @app.route('/api', methods=['GET'])
 def api():
@@ -482,65 +674,12 @@ def api():
         show_fields = player_show(target)
         account_fields = account_info(target)
         show = parse_show(show_fields); acct = parse_account(account_fields)
-        
-        # Get raw data for banner
-        raw_data = {
-            'basicInfo': show.get('basic_raw', {}),
-            'clanBasicInfo': show.get('clan', {})
-        }
-        raw_data['basicInfo']['nickname'] = show.get('nickname') or acct.get('nickname')
-        raw_data['basicInfo']['level'] = show.get('level') or acct.get('level')
-        raw_data['basicInfo']['headPic'] = show.get('avatar') or acct.get('avatar')
-        raw_data['basicInfo']['bannerId'] = show.get('banner_id') or acct.get('banner_id')
-        raw_data['clanBasicInfo']['clanName'] = show.get('clan', {}).get('name')
-        
-        # Generate banner
-        img_io = sync_generate_banner(raw_data)
-        
-        return send_file(
-            img_io,
-            mimetype='image/png',
-            as_attachment=False,
-            download_name=f'banner_{target}.png'
-        )
-    except Exception as e:
-        return jsonify({'error': str(e)[:300]}), 500
-
-@app.route('/api/info', methods=['GET'])
-def api_info():
-    uid_str = request.args.get('uid', '').strip()
-    if not uid_str or not uid_str.isdigit():
-        return jsonify({'error': 'Invalid uid'}), 400
-    target = int(uid_str)
-    try:
-        show_fields = player_show(target)
-        account_fields = account_info(target)
-        show = parse_show(show_fields); acct = parse_account(account_fields)
-        
-        # Format response with URLs
-        avatar_id = show.get('avatar') or acct.get('avatar')
-        banner_id = show.get('banner_id') or acct.get('banner_id')
-        title_id = show.get('title') or acct.get('title')
-        
-        response = {
-            'uid': target,
-            'nickname': show.get('nickname') or acct.get('nickname'),
-            'level': show.get('level') or acct.get('level'),
-            'region': show.get('region') or acct.get('region'),
-            'avatar_id': avatar_id,
-            'avatar_url': _img(avatar_id),
-            'banner_id': banner_id,
-            'banner_url': _img(banner_id),
-            'title_id': title_id,
-            'title_url': _img(title_id),
-            'clan': show.get('clan', {}),
-            'likes': show.get('likes') or acct.get('likes'),
-            'last_seen': show.get('last_seen') or acct.get('last_seen'),
-            'created': show.get('created') or acct.get('created'),
-            'version': show.get('version') or acct.get('version'),
-        }
-        
-        return jsonify(response)
+        mode = request.args.get('mode', 'simple')
+        if mode == 'full':
+            body = json.dumps(format_pretty_response(show, acct, target), sort_keys=False, ensure_ascii=False)
+        else:
+            body = json.dumps(format_response(show, acct), sort_keys=False, ensure_ascii=False)
+        return Response(body, mimetype='application/json')
     except Exception as e:
         return jsonify({'error': str(e)[:300]}), 500
 
